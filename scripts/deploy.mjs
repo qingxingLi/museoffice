@@ -1,16 +1,20 @@
 import {deploymentCompanyName} from '../lib/company.mjs';
+import {ALL_AGENT_IDS,REAL_TEAM_AGENT_IDS,parseAgentList} from '../lib/agents.mjs';
 import {createInterface} from 'node:readline/promises';
 import {parseArgs} from 'node:util';import {spawn,execFile} from 'node:child_process';import {promisify} from 'node:util';import {readFile,writeFile,mkdir,copyFile,access} from 'node:fs/promises';import path from 'node:path';import os from 'node:os';import {findCodex} from '../lib/platform.mjs';import {installationRoot as root,showOffice,deployment} from '../lib/local-launch.mjs';
 const exec=promisify(execFile);
-const {values:v}=parseArgs({options:{company:{type:'string'},mode:{type:'string',default:'web'},autostart:{type:'string',default:'agent'},bind:{type:'string',default:'workbuddy'},port:{type:'string',default:'4317'},'dry-run':{type:'boolean'},'no-open':{type:'boolean'}}});
+const {values:v}=parseArgs({options:{company:{type:'string'},mode:{type:'string',default:'web'},autostart:{type:'string',default:'agent'},bind:{type:'string',default:REAL_TEAM_AGENT_IDS.join(',')},port:{type:'string',default:'4317'},'dry-run':{type:'boolean'},'no-open':{type:'boolean'}}});
 if(!['web','app'].includes(v.mode)||!['agent','off'].includes(v.autostart))throw Error('Use --mode web|app --autostart agent|off');
-const agents=v.bind==='none'?[]:v.bind.split(',');if(agents.some(a=>!['codex','workbuddy'].includes(a)))throw Error('Use --bind codex,workbuddy|none');const port=Number(v.port);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Port must be 1024..65535');if(Number(process.versions.node.split('.')[0])<24)throw Error('Install Node.js 24 or later');
+const rawAgents=v.bind==='none'?[]:v.bind.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+if(rawAgents.some(a=>!ALL_AGENT_IDS.includes(a)))throw Error(`Use --bind ${ALL_AGENT_IDS.join(',')}|none`);
+const agents=parseAgentList(rawAgents);
+const port=Number(v.port);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Port must be 1024..65535');if(Number(process.versions.node.split('.')[0])<24)throw Error('Install Node.js 24 or later');
 const previous=await deployment();
 let savedCompany;try{savedCompany=JSON.parse(await readFile(path.join(root,'.local/office.json'),'utf8')).company?.name;}catch(e){if(e.code!=='ENOENT')throw e;}
 let companyName=savedCompany||previous.companyName;
 if(v.company!==undefined){companyName=deploymentCompanyName(v.company);if(savedCompany&&savedCompany!==companyName)throw Error('此办公室已有名称，请点击左上角公司名称修改；部署不会覆盖已有设置。');}
 if(!companyName){if(!process.stdin.isTTY)throw Error('部署前请询问用户：公司叫什么 OPC？然后加上 --company "用户的名字" 重新部署。');const question=createInterface({input:process.stdin,output:process.stdout});try{companyName=deploymentCompanyName(await question.question('你的公司叫什么 OPC？（输入名字，如 小林）：'));}finally{question.close();}}
-const config={companyName,mode:v.mode,autostart:v.autostart,agents:agents.length?agents:(previous.agents?.length?previous.agents:['codex','workbuddy']),port},mcp={command:process.execPath,args:[path.join(root,'opc-mcp.mjs')]};
+const config={companyName,mode:v.mode,autostart:v.autostart,agents:agents.length?agents:(previous.agents?.length?previous.agents:[...REAL_TEAM_AGENT_IDS]),port},mcp={command:process.execPath,args:[path.join(root,'opc-mcp.mjs')]};
 if(v['dry-run']){console.log(JSON.stringify({root,config,mcp,platform:process.platform,windowsStatus:'not-device-verified'},null,2));process.exit(0);}
 const local=path.join(root,'.local');await mkdir(local,{recursive:true});
 // Validate and back up the existing config before any binding changes. Never replace unrelated servers.

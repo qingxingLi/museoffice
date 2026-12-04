@@ -5,6 +5,7 @@
 import http from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {deployment,ensureOffice} from './lib/local-launch.mjs';
+import {ALL_AGENT_IDS} from './lib/agents.mjs';
 
 const OPC='127.0.0.1';
 const PORT=(await deployment()).port||4317;
@@ -47,17 +48,17 @@ const TOOLS=[
  {name:'opc_easter_eggs',description:'查看闲时彩蛋更新状态、启动一次空闲时联网搜集，或发布你刚实际联网搜集并原创的对话。publish 必须提供实际阅读来源和未来30天内的有效期，不得编造热搜。',inputSchema:{type:'object',properties:{action:{type:'string',enum:['status','refresh','publish']},items:{type:'array',maxItems:24,items:{type:'object',properties:{topic:{type:'string'},text:{type:'string'},roles:{type:'array',items:{type:'string'}},source:{type:'string'},expiresAt:{type:'number'},choices:{type:'array',items:{type:'object',properties:{label:{type:'string'},reply:{type:'string'}},required:['label','reply']}}},required:['topic','text','source','expiresAt','choices']}}},required:['action']}},
   {
     name:'opc_assign_task',
-    description:'在 OPC AI 办公室里给某位员工安排任务（选择本机 WorkBuddy 或 Codex）。roleId 可选：manager(主管)/product(产品策划)/designer(设计总监)/developer(开发工程师)/reviewer(审核经理)/delivery(交付经理)/hr/finance(财务总监)。cascade=true 且 roleId=manager 时，主管会自动把任务拆给相关员工。',
+    description:'在 OPC AI 办公室里给真实团队成员安排任务。agent 可选：muse(灵)/antigravity/dsh/codebuddy/teleagent（以及可选兼容 workbuddy/codex）。roleId 可选：manager(灵·首席协调)/product(Antigravity·架构评审)/developer(CodeBuddy·代码执行)/reviewer(DSH·独立验证)/delivery(TeleAgent·智能顾问)。空位不能派发。',
     inputSchema:{
       type:'object',
       properties:{
-        agent:{type:'string',enum:['workbuddy','codex'],description:'执行 Agent，默认 workbuddy'},
-        cwd:{type:'string',description:'WorkBuddy 新任务的绝对目录，可选'},
-        threadId:{type:'string',description:'续接原有 Agent 对话 ID，Codex 派单必须指定'},
-        roleId:{type:'string',description:'员工角色 id，默认 manager'},
+        agent:{type:'string',enum:ALL_AGENT_IDS,description:'执行 Agent，默认按所选角色绑定的团队 Agent'},
+        cwd:{type:'string',description:'任务工作目录的绝对路径，可选'},
+        threadId:{type:'string',description:'续接原有 Agent 对话 ID（可选；Codex 派单时必填）'},
+        roleId:{type:'string',description:'团队角色 id，默认 manager'},
         prompt:{type:'string',description:'任务需求（2～12000 字）'},
         title:{type:'string',description:'任务标题（可选）'},
-        cascade:{type:'boolean',description:'是否让主管自动级联派单给下属，默认 false'},
+        cascade:{type:'boolean',description:'是否让主管自动级联派单给下属（仅 workbuddy 兼容模式），默认 false'},
       },
       required:['prompt'],
     },
@@ -99,7 +100,7 @@ async function callTool(name,args){
     if(args.agent==='codex'&&!args.threadId)throw Error('Codex 派单需要 threadId；请先在 OPC 选择项目与对话');
     const requestId='opc-'+Date.now().toString(36)+'-'+randomUUID().slice(0,8);
     const r=await opcRequest('POST','/api/project',{
-      agent:args.agent||'workbuddy',roleId,prompt,...(args.cwd?{cwd:args.cwd}:{}),...(args.threadId?{route:{mode:'existing',threadId:args.threadId}}:{}),
+      ...(args.agent?{agent:args.agent}:{}),roleId,prompt,...(args.cwd?{cwd:args.cwd}:{}),...(args.threadId?{route:{mode:'existing',threadId:args.threadId}}:{}),
       requestId,
       ...(args.title?{title:args.title}:{}),
       ...(args.cascade?{cascade:true}:{}),
@@ -121,19 +122,26 @@ async function callTool(name,args){
   }
   if(name==='opc_roles'){
     const r=await opcRequest('GET','/api/state');
-    return {roles:(r.body?.roles||[]).map(x=>({id:x.id,title:x.title,status:x.status,activity:x.activity}))};
+    return {roles:(r.body?.roles||[]).map(x=>({id:x.id,title:x.title,name:x.name,agent:x.agent??null,vacant:!!x.vacant,status:x.status,activity:x.activity}))};
   }
   if(name==='opc_status'){
     const r=await opcRequest('GET','/api/state');
     const c=r.body?.connection||{};
     const wb=c.workbuddyStatus||{};
     return {
+      company:r.body?.company||null,
+      mode:r.body?.mode||'live',
+      summary:c.summary||'',
+      configuredAgents:c.configuredAgents||[],
+      agents:(c.agents||[]).map(a=>({id:a.id,label:a.label,connected:!!a.connected,statusText:a.statusText})),
       workbuddy:!!c.workbuddy,
       workbuddyInstalled:wb.installed??null,
       workbuddyConnected:wb.connected??null,
       verifiedAt:wb.verifiedAt??null,
       codex:!!c.codex,
-      roles:(r.body?.roles||[]).map(x=>`${x.title}:${x.status}`),
+      codexEnabled:!!c.codexEnabled,
+      roles:(r.body?.roles||[]).filter(x=>!x.vacant).map(x=>`${x.name}(${x.title}):${x.status}`),
+      vacantSeats:(r.body?.roles||[]).filter(x=>x.vacant).map(x=>x.seatLabel||x.id),
     };
   }
   throw new Error('未知工具: '+name);
